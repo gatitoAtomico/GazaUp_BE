@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
+import HTTPError from '../utils/HTTPError.js';
 
 // What we put in the token in signAccessToken (auth.controller.ts)
 export interface AuthUser {
@@ -9,28 +10,28 @@ export interface AuthUser {
 }
 
 // Protects a route: requires "Authorization: Bearer <jwt>"
-export const isAuthenticated: RequestHandler = (req, res, next) => {
+export const isAuthenticated: RequestHandler = (req, _res, next) => {
   const header = req.headers.authorization;
 
   if (!header?.startsWith('Bearer ')) {
-    res.status(400).json({ message: 'badRequest' });
-    return;
+    throw new HTTPError('badRequest', 400);
   }
 
   const token = header.slice('Bearer '.length);
 
+  let payload: jwt.JwtPayload & AuthUser;
   try {
-    const payload = jwt.verify(token, env.SECRET) as jwt.JwtPayload & AuthUser;
-    req.user = { id: payload.id, username: payload.username };
-    next();
+    payload = jwt.verify(token, env.SECRET) as jwt.JwtPayload & AuthUser;
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
       // the frontend should call POST /auth/refresh and retry
-      res.status(403).json({ message: 'tokenExpired' });
-      return;
+      throw new HTTPError('tokenExpired', 403);
     }
-    res.status(401).json({ message: 'invalidToken' });
+    throw new HTTPError('invalidToken', 401);
   }
+
+  req.user = { id: payload.id, username: payload.username };
+  next();
 };
 
 export default isAuthenticated;
