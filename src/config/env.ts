@@ -5,4 +5,6 @@ export const env = {
   PORT: Number(process.env.PORT ?? 3000),
   // MongoDB Atlas connection string, set in .env
   MONGODB_URI: process.env.MONGODB_URI ?? '',
+  // Secret used to sign JWTs, set in .env
+  SECRET: process.env.SECRET ?? '',
 } as const;
