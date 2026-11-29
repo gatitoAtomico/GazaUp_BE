@@ -102,3 +102,19 @@ export const refresh: RequestHandler = async (req, res) => {
 
   res.status(200).json({ message: 'New jwt token created', jwtToken: signAccessToken(user) });
 };
+
+// GET /auth/me — requires isAuthenticated (sets req.user)
+export const me: RequestHandler = async (req, res) => {
+  const user = await UserModel.findById(req.user!.id).select('-password');
+
+  if (!user) {
+    // token is valid but the user was deleted
+    throw new HTTPError('User not found', 404);
+  }
+
+  res.status(200).json({
+    _id: user._id,
+    username: user.username,
+    createdAt: user.createdAt,
+  });
+};

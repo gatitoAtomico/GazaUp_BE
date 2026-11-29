@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
+import { isValidObjectId } from 'mongoose';
 import { env } from '../config/env.js';
 import HTTPError from '../utils/HTTPError.js';
 
@@ -27,6 +28,10 @@ export const isAuthenticated: RequestHandler = (req, _res, next) => {
       // the frontend should call POST /auth/refresh and retry
       throw new HTTPError('tokenExpired', 403);
     }
+    throw new HTTPError('invalidToken', 401);
+  }
+
+  if (!isValidObjectId(payload.id)) {
     throw new HTTPError('invalidToken', 401);
   }
 
