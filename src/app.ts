@@ -1,9 +1,9 @@
-import express from 'express';
+﻿import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import healthRoutes from './routes/health.routes.js';
-import authRoutes from './auth/auth.routes.js';
-import dummyRoutes from './dummy/dummy.routes.js';
+import authRoutes from './routes/auth.routes.js';
+import dummyRoutes from './routes/dummy.routes.js';
 import { errorHandler, notFound } from './middleware/error.middleware.js';
 
 export const app = express();
