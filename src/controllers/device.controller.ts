@@ -2,6 +2,7 @@ import type { RequestHandler } from 'express';
 import DeviceModel from '../models/device.model.js';
 import ReadingModel from '../models/reading.model.js';
 import HTTPError from '../utils/HTTPError.js';
+import { emitToAll } from '../utils/socket.js';
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
@@ -66,8 +67,16 @@ export const receiveReading: RequestHandler = async (req, res) => {
   const now = new Date();
 
   // 1) history  2) latest value on the device (for the dashboard)
-  await ReadingModel.create({ timestamp: now, device: found._id, ...reading });
+  const saved = await ReadingModel.create({ timestamp: now, device: found._id, ...reading });
   await DeviceModel.updateOne({ _id: found._id }, { lastReading: { ...reading, at: now } });
+
+  // 3) push it live to the open dashboards (same shape as GET /devices/readings)
+  emitToAll('reading', {
+    _id: saved._id,
+    timestamp: now,
+    device: { _id: found._id, deviceId: found.deviceId, name: found.name },
+    ...reading,
+  });
 
   // Reply only after it's saved, so 201 means "stored for sure"
   res.status(201).json({ message: 'Reading saved' });
