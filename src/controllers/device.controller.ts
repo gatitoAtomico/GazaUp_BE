@@ -101,52 +101,78 @@ export const receiveReading: RequestHandler = async (req, res) => {
 const CRITICAL_BELOW = 20;
 const WARNING_BELOW = 40;
 
-// GET /devices/readings — readings split by level, newest first (logged-in user, treated as admin for now)
-//   { critical: [...] (< 20%), warning: [...] (20–39%), ok: [...] (40%+) }
-// optional query: ?deviceId=esp-2e8d7e  &limit=100 (max 1000)
-export const getReadings: RequestHandler = async (req, res) => {
-  const { deviceId, limit } = req.query;
+// The percent range of each category: critical < 20%, warning 20–39%, ok 40%+
+const STATUS_RANGES = {
+  critical: { $lt: CRITICAL_BELOW },
+  warning: { $gte: CRITICAL_BELOW, $lt: WARNING_BELOW },
+  ok: { $gte: WARNING_BELOW },
+} as const;
 
-  // The readings table can grow very large, so never return everything at once
-  const max = Math.min(Math.max(Number(limit) || 100, 1), 1000);
+type ReadingStatus = keyof typeof STATUS_RANGES;
+const isReadingStatus = (value: unknown): value is ReadingStatus =>
+  typeof value === "string" && Object.hasOwn(STATUS_RANGES, value);
 
-  const filter: Record<string, unknown> = {};
-  if (typeof deviceId === "string" && deviceId.trim()) {
-    const device = await DeviceModel.findOne({
-      deviceId: deviceId.trim().toLowerCase(),
-    });
-    if (!device) {
-      throw new HTTPError("Unknown device", 404);
-    }
-    filter.device = device._id;
+// Positive whole number from the query string, or the default if it's missing
+function parsePositiveInt(value: unknown, name: string, fallback: number, max?: number) {
+  if (value === undefined) return fallback;
+  const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(n) || n < 1 || (max !== undefined && n > max)) {
+    const range = max !== undefined ? `from 1 to ${max}` : "of 1 or more";
+    throw new HTTPError(`${name} must be a whole number ${range}`, 400);
   }
+  return n;
+}
+
+// GET /devices/readings?status=critical&page=1&limit=6 — one dashboard section (logged-in user)
+//   status: critical | warning | ok (required)   page: from 1 (default 1)   limit: 1–50 (default 6)
+// The latest reading of each of the user's devices in that category, lowest percent first.
+// → { items: [...], page, limit, total }   (total = devices in that category, not on the page)
+export const getReadings: RequestHandler = async (req, res) => {
+  const { status } = req.query;
+  if (!isReadingStatus(status)) {
+    throw new HTTPError("status must be one of critical, warning, ok", 400);
+  }
+  const page = parsePositiveInt(req.query.page, "page", 1);
+  const limit = parsePositiveInt(req.query.limit, "limit", 6, 50);
+
+  // Only the user's own devices (this also leaves out readings of deleted devices)
+  const deviceIds = await DeviceModel.find({ owner: req.user!.id }).distinct("_id");
 
   const [result] = await ReadingModel.aggregate([
-    { $match: filter },
+    { $match: { device: { $in: deviceIds } } },
+    // latest reading per device (only one is kept, but group in case two arrive at once)
     { $sort: { timestamp: -1 } },
-    { $limit: max },
-    // include the device's ID and name (like populate)
-    {
-      $lookup: {
-        from: DeviceModel.collection.name,
-        localField: "device",
-        foreignField: "_id",
-        pipeline: [{ $project: { deviceId: 1, name: 1 } }],
-        as: "device",
-      },
-    },
-    { $set: { device: { $ifNull: [{ $first: "$device" }, null] } } }, // null if the device was deleted
-    // split into the three categories
+    { $group: { _id: "$device", reading: { $first: "$$ROOT" } } },
+    { $replaceWith: "$reading" },
+    { $match: { percent: STATUS_RANGES[status] } },
     {
       $facet: {
-        critical: [{ $match: { percent: { $lt: CRITICAL_BELOW } } }],
-        warning: [
-          { $match: { percent: { $gte: CRITICAL_BELOW, $lt: WARNING_BELOW } } },
+        total: [{ $count: "n" }],
+        items: [
+          // device._id breaks ties, so the order is stable when levels are equal
+          { $sort: { percent: 1, device: 1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          // include the device's ID and name (like populate)
+          {
+            $lookup: {
+              from: DeviceModel.collection.name,
+              localField: "device",
+              foreignField: "_id",
+              pipeline: [{ $project: { deviceId: 1, name: 1 } }],
+              as: "device",
+            },
+          },
+          { $set: { device: { $first: "$device" } } },
         ],
-        ok: [{ $match: { percent: { $gte: WARNING_BELOW } } }],
       },
     },
   ]);
 
-  res.status(200).json(result);
+  res.status(200).json({
+    items: result.items,
+    page,
+    limit,
+    total: result.total[0]?.n ?? 0,
+  });
 };
