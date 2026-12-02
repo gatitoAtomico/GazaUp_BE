@@ -1,4 +1,5 @@
-import mongoose, { Schema, type InferSchemaType, type Model } from 'mongoose';
+import mongoose, { Schema, type AggregatePaginateModel, type InferSchemaType } from 'mongoose';
+import aggregatePaginate from 'mongoose-aggregate-paginate-v2';
 
 // Every reading a board sends (the history).
 // Stored as a MongoDB time-series collection: built for sensor data over time.
@@ -21,10 +22,14 @@ const readingSchema = new Schema(
   },
 );
 
+// Adds ReadingModel.aggregatePaginate(pipeline, { page, limit })
+readingSchema.plugin(aggregatePaginate);
+
 export type Reading = InferSchemaType<typeof readingSchema>;
 
 // Reuse the existing model if it was already compiled (e.g. hot reload)
-export const ReadingModel: Model<Reading> =
-  (mongoose.models.Reading as Model<Reading>) || mongoose.model<Reading>('Reading', readingSchema);
+export const ReadingModel: AggregatePaginateModel<Reading> =
+  (mongoose.models.Reading as AggregatePaginateModel<Reading>) ||
+  mongoose.model<Reading, AggregatePaginateModel<Reading>>('Reading', readingSchema);
 
 export default ReadingModel;

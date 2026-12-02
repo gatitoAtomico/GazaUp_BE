@@ -97,6 +97,9 @@ export const receiveReading: RequestHandler = async (req, res) => {
   res.status(201).json({ message: "Reading saved" });
 };
 
+// Marks where mongoose-aggregate-paginate-v2 cuts the page in the pipeline
+const PREPAGINATE = "__PREPAGINATE__" as const;
+
 // Level thresholds (percent) for the categories in GET /devices/readings
 const CRITICAL_BELOW = 20;
 const WARNING_BELOW = 40;
@@ -138,41 +141,36 @@ export const getReadings: RequestHandler = async (req, res) => {
   // Only the user's own devices (this also leaves out readings of deleted devices)
   const deviceIds = await DeviceModel.find({ owner: req.user!.id }).distinct("_id");
 
-  const [result] = await ReadingModel.aggregate([
-    { $match: { device: { $in: deviceIds } } },
-    // latest reading per device (only one is kept, but group in case two arrive at once)
-    { $sort: { timestamp: -1 } },
-    { $group: { _id: "$device", reading: { $first: "$$ROOT" } } },
-    { $replaceWith: "$reading" },
-    { $match: { percent: STATUS_RANGES[status] } },
-    {
-      $facet: {
-        total: [{ $count: "n" }],
-        items: [
-          // device._id breaks ties, so the order is stable when levels are equal
-          { $sort: { percent: 1, device: 1 } },
-          { $skip: (page - 1) * limit },
-          { $limit: limit },
-          // include the device's ID and name (like populate)
-          {
-            $lookup: {
-              from: DeviceModel.collection.name,
-              localField: "device",
-              foreignField: "_id",
-              pipeline: [{ $project: { deviceId: 1, name: 1 } }],
-              as: "device",
-            },
-          },
-          { $set: { device: { $first: "$device" } } },
-        ],
-      },
-    },
-  ]);
+  const result = await ReadingModel.aggregatePaginate(
+    [
+      { $match: { device: { $in: deviceIds } } },
+      // latest reading per device (only one is kept, but group in case two arrive at once)
+      { $sort: { timestamp: -1 } },
+      { $group: { _id: "$device", reading: { $first: "$$ROOT" } } },
+      { $replaceWith: "$reading" },
+      { $match: { percent: STATUS_RANGES[status] } },
+      // device._id breaks ties, so the order is stable when levels are equal.
+      // (Sort here, not with the plugin's `sort` option: that one runs after the $lookup.)
+      { $sort: { percent: 1, device: 1 } },
 
-  res.status(200).json({
-    items: result.items,
-    page,
-    limit,
-    total: result.total[0]?.n ?? 0,
-  });
+      // The plugin counts everything above this line (total) and takes the page here.
+      // Without it, the plugin moves every $match to the start and the total would be wrong.
+      PREPAGINATE,
+
+      // Only for the readings on this page: include the device's ID and name (like populate)
+      {
+        $lookup: {
+          from: DeviceModel.collection.name,
+          localField: "device",
+          foreignField: "_id",
+          pipeline: [{ $project: { deviceId: 1, name: 1 } }],
+          as: "device",
+        },
+      },
+      { $set: { device: { $first: "$device" } } },
+    ],
+    { page, limit },
+  );
+
+  res.status(200).json({ items: result.docs, page, limit, total: result.totalDocs });
 };
